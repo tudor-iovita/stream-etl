@@ -10,6 +10,11 @@
         "ext-xmlreader": "*",
         "psr/log": "^1.1 || ^2.0 || ^3.0"
     },
+    "require-dev": {
+        "friendsofphp/php-cs-fixer": "^3.0",
+        "phpstan/phpstan": "^1.10",
+        "phpunit/phpunit": "^9.5"
+    },
     "autoload": {
         "psr-4": {
             "Vendor\\StreamEtl\\": "src/"
@@ -19,6 +24,12 @@
         "psr-4": {
             "Vendor\\StreamEtl\\Tests\\": "tests/"
         }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "analyse": "phpstan analyse",
+        "cs-check": "php-cs-fixer fix --dry-run --diff",
+        "cs-fix": "php-cs-fixer fix"
     },
     "config": {
         "sort-packages": true

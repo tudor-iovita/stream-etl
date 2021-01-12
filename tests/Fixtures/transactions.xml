@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed version="1.0">
+    <meta>
+        <generated>2021-01-10</generated>
+    </meta>
+    <transaction id="tx-100">
+        <amount>125.50</amount>
+        <currency>USD</currency>
+        <customer>
+            <id>42</id>
+            <tier>gold</tier>
+        </customer>
+    </transaction>
+    <transaction id="tx-101">
+        <amount>89.00</amount>
+        <currency>EUR</currency>
+        <customer>
+            <id>77</id>
+        </customer>
+    </transaction>
+</feed>

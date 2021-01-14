@@ -1,0 +1,4 @@
+{"event":"signup","user_id":101,"meta":{"source":"web"}}
+{"event":"purchase","user_id":102,"amount":49.95}
+
+{"event":"logout","user_id":101}

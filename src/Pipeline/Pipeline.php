@@ -86,9 +86,9 @@ final class Pipeline
         $this->resetCounters();
         $startTime = microtime(true);
 
-        $stream = $this->streamRecords();
+        $batches = new BatchIterator($this->streamRecords(), $this->batchSize);
 
-        foreach ($this->batchRecords($stream) as $batch) {
+        foreach ($batches as $batch) {
             $this->loader->load($batch);
         }
 
@@ -137,30 +137,6 @@ final class Pipeline
                 $this->failed++;
                 $this->handleRecordError($e, $record, $lineNumber);
             }
-        }
-    }
-
-    /**
-     * Yield fixed-size chunks from the transformed record stream without loading all batches into RAM.
-     *
-     * @param Generator<int, array<string, mixed>, mixed, void> $stream
-     * @return Generator<int, array<int, array<string, mixed>>, mixed, void>
-     */
-    private function batchRecords(Generator $stream): Generator
-    {
-        $batch = [];
-
-        foreach ($stream as $record) {
-            $batch[] = $record;
-
-            if (count($batch) >= $this->batchSize) {
-                yield $batch;
-                $batch = [];
-            }
-        }
-
-        if ($batch !== []) {
-            yield $batch;
         }
     }
 

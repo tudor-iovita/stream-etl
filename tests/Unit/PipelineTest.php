@@ -13,6 +13,7 @@ use Vendor\StreamEtl\Contract\ExtractorInterface;
 use Vendor\StreamEtl\Contract\LoaderInterface;
 use Vendor\StreamEtl\Contract\TransformerInterface;
 use Vendor\StreamEtl\Pipeline\Pipeline;
+use Vendor\StreamEtl\Transformer\ValidationTransformer;
 
 final class PipelineTest extends TestCase
 {
@@ -112,5 +113,84 @@ final class PipelineTest extends TestCase
         self::assertCount(2, $loadedBatches[0]);
         self::assertCount(1, $loadedBatches[1]);
         self::assertSame('ALICE', $loadedBatches[0][0]['name']);
+    }
+
+    public function testSkipsAndLogsMalformedRowsAcrossOneMillionRecordsWithoutAborting(): void
+    {
+        $totalRecords = 1000000;
+
+        $extractor = new class ($totalRecords) implements ExtractorInterface {
+            private int $count;
+
+            public function __construct(int $count)
+            {
+                $this->count = $count;
+            }
+
+            public function extract(): Generator
+            {
+                for ($i = 1; $i <= $this->count; $i++) {
+                    // Inject 10 malformed rows evenly every 100,000th record
+                    if ($i % 100000 === 0) {
+                        yield $i => ['id' => $i, 'email' => 'invalid-email'];
+                    } else {
+                        yield $i => ['id' => $i, 'email' => 'user@example.com'];
+                    }
+                }
+            }
+        };
+
+        $validator = new ValidationTransformer(['id', 'email'], ['email' => 'email']);
+
+        $loadedCount = 0;
+        $loader = new class ($loadedCount) implements LoaderInterface {
+            private int $loadedCount;
+
+            public function __construct(int &$loadedCount)
+            {
+                $this->loadedCount = &$loadedCount;
+            }
+
+            public function load(iterable $batch): void
+            {
+                foreach ($batch as $ignored) {
+                    $this->loadedCount++;
+                }
+            }
+        };
+
+        $deadLetterLines = [];
+        $errorHandler = new class ($deadLetterLines) implements ErrorHandlerInterface {
+            /** @var int[] */
+            private array $lines;
+
+            /**
+             * @param int[] $lines
+             */
+            public function __construct(array &$lines)
+            {
+                $this->lines = &$lines;
+            }
+
+            public function handle(Throwable $e, $rawRecord, int $lineNumber): void
+            {
+                $this->lines[] = $lineNumber;
+            }
+        };
+
+        $result = Pipeline::from($extractor)
+            ->through($validator)
+            ->batchSize(1000)
+            ->onError($errorHandler)
+            ->to($loader)
+            ->run();
+
+        self::assertSame(1000000, $result->getTotalRead());
+        self::assertSame(999990, $result->getProcessed());
+        self::assertSame(10, $result->getFailed());
+        self::assertSame(999990, $loadedCount);
+        self::assertCount(10, $deadLetterLines);
+        self::assertSame(100000, $deadLetterLines[0]);
+        self::assertSame(1000000, $deadLetterLines[9]);
     }
 }

@@ -38,6 +38,55 @@ final class CsvExtractorTest extends TestCase
         ], $records);
     }
 
+    public function testHandlesEmbeddedNewlinesAndInconsistentColumnCounts(): void
+    {
+        $tempFile = sys_get_temp_dir() . '/stream_etl_csv_edge_' . uniqid('', true) . '.csv';
+        $content = "\xEF\xBB\xBFid,notes,status\n"
+            . "1,\"First line\nSecond line inside quotes\",active\n"
+            . "2,Short row missing status\n"
+            . "3,Row with extra columns,pending,ignored_extra_col\n";
+        file_put_contents($tempFile, $content);
+
+        try {
+            $extractor = new CsvExtractor($tempFile);
+            $records = iterator_to_array($extractor->extract(), false);
+
+            self::assertCount(3, $records);
+            self::assertSame([
+                'id' => '1',
+                'notes' => "First line\nSecond line inside quotes",
+                'status' => 'active',
+            ], $records[0]);
+            self::assertSame([
+                'id' => '2',
+                'notes' => 'Short row missing status',
+                'status' => null,
+            ], $records[1]);
+            self::assertSame([
+                'id' => '3',
+                'notes' => 'Row with extra columns',
+                'status' => 'pending',
+            ], $records[2]);
+        } finally {
+            @unlink($tempFile);
+        }
+    }
+
+    public function testEmptyCsvFileYieldsZeroRecords(): void
+    {
+        $tempFile = sys_get_temp_dir() . '/stream_etl_csv_empty_' . uniqid('', true) . '.csv';
+        file_put_contents($tempFile, '');
+
+        try {
+            $extractor = new CsvExtractor($tempFile);
+            $records = iterator_to_array($extractor->extract());
+
+            self::assertSame([], $records);
+        } finally {
+            @unlink($tempFile);
+        }
+    }
+
     public function testThrowsExtractionExceptionWhenFileIsMissing(): void
     {
         $this->expectException(ExtractionException::class);

@@ -7,10 +7,11 @@ namespace Vendor\StreamEtl\Extractor;
 use Generator;
 use SplFileObject;
 use Throwable;
-use Vendor\StreamEtl\Contract\ExtractorInterface;
+use Vendor\StreamEtl\Checkpoint\Checkpoint;
+use Vendor\StreamEtl\Contract\ResumableExtractorInterface;
 use Vendor\StreamEtl\Exception\ExtractionException;
 
-final class CsvExtractor implements ExtractorInterface
+final class CsvExtractor implements ResumableExtractorInterface
 {
     private const UTF8_BOM = "\xEF\xBB\xBF";
 
@@ -23,6 +24,12 @@ final class CsvExtractor implements ExtractorInterface
     private string $escape;
 
     private bool $hasHeader;
+
+    private int $resumeByteOffset = 0;
+
+    private int $currentByteOffset = 0;
+
+    private int $recordIndex = 0;
 
     public function __construct(
         string $filePath,
@@ -40,6 +47,23 @@ final class CsvExtractor implements ExtractorInterface
         $this->enclosure = $enclosure;
         $this->escape = $escape;
         $this->hasHeader = $hasHeader;
+    }
+
+    public function resumeFrom(Checkpoint $checkpoint): void
+    {
+        $this->resumeByteOffset = max(0, $checkpoint->getByteOffset());
+        $this->currentByteOffset = $this->resumeByteOffset;
+        $this->recordIndex = max(0, $checkpoint->getRecordIndex());
+    }
+
+    public function getByteOffset(): int
+    {
+        return $this->currentByteOffset;
+    }
+
+    public function getRecordIndex(): int
+    {
+        return $this->recordIndex;
     }
 
     /**
@@ -69,20 +93,47 @@ final class CsvExtractor implements ExtractorInterface
         $headers = null;
         $lineNumber = 0;
 
-        foreach ($file as $row) {
-            $lineNumber++;
+        if ($this->hasHeader && !$file->eof()) {
+            /** @var array<int, mixed>|false $headerRow */
+            $headerRow = $file->fgetcsv($this->delimiter, $this->enclosure, $this->escape);
+            $lineNumber = 1;
+
+            if (is_array($headerRow) && $headerRow !== [null] && $headerRow !== []) {
+                if (isset($headerRow[0]) && is_string($headerRow[0])) {
+                    $headerRow[0] = $this->stripUtf8Bom($headerRow[0]);
+                }
+                $headers = $this->normalizeHeaders($headerRow);
+            }
+        }
+
+        if ($this->resumeByteOffset > 0) {
+            if ($file->fseek($this->resumeByteOffset) !== 0) {
+                throw new ExtractionException(
+                    sprintf('Failed seeking CSV stream "%s" to byte offset %d.', $this->filePath, $this->resumeByteOffset)
+                );
+            }
+            $lineNumber = $this->recordIndex;
+        } else {
+            $this->recordIndex = 0;
+        }
+
+        while (!$file->eof()) {
+            /** @var array<int, mixed>|false $row */
+            $row = $file->fgetcsv($this->delimiter, $this->enclosure, $this->escape);
+            $offset = $file->ftell();
+            if ($offset !== false) {
+                $this->currentByteOffset = $offset;
+            }
 
             if (!is_array($row) || $row === [null] || $row === []) {
                 continue;
             }
 
-            if ($lineNumber === 1 && isset($row[0]) && is_string($row[0])) {
-                $row[0] = $this->stripUtf8Bom($row[0]);
-            }
+            $lineNumber++;
+            $this->recordIndex++;
 
-            if ($this->hasHeader && $headers === null) {
-                $headers = $this->normalizeHeaders($row);
-                continue;
+            if (!$this->hasHeader && $this->recordIndex === 1 && isset($row[0]) && is_string($row[0])) {
+                $row[0] = $this->stripUtf8Bom($row[0]);
             }
 
             if ($headers !== null) {

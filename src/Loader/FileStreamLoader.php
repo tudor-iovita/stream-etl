@@ -6,10 +6,10 @@ namespace Vendor\StreamEtl\Loader;
 
 use InvalidArgumentException;
 use JsonException;
-use Vendor\StreamEtl\Contract\LoaderInterface;
+use Vendor\StreamEtl\Contract\ClosableLoaderInterface;
 use Vendor\StreamEtl\Exception\LoadException;
 
-final class FileStreamLoader implements LoaderInterface
+final class FileStreamLoader implements ClosableLoaderInterface
 {
     public const FORMAT_CSV = 'csv';
     public const FORMAT_NDJSON = 'ndjson';

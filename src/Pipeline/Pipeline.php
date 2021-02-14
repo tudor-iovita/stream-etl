@@ -7,9 +7,13 @@ namespace Vendor\StreamEtl\Pipeline;
 use Generator;
 use InvalidArgumentException;
 use Throwable;
+use Vendor\StreamEtl\Checkpoint\Checkpoint;
+use Vendor\StreamEtl\Contract\CheckpointStoreInterface;
+use Vendor\StreamEtl\Contract\ClosableLoaderInterface;
 use Vendor\StreamEtl\Contract\ErrorHandlerInterface;
 use Vendor\StreamEtl\Contract\ExtractorInterface;
 use Vendor\StreamEtl\Contract\LoaderInterface;
+use Vendor\StreamEtl\Contract\ResumableExtractorInterface;
 use Vendor\StreamEtl\Contract\TransformerInterface;
 use Vendor\StreamEtl\Exception\EtlException;
 use Vendor\StreamEtl\Exception\MalformedRecordException;
@@ -25,6 +29,16 @@ final class Pipeline
 
     private ?ErrorHandlerInterface $errorHandler = null;
 
+    private ?CheckpointStoreInterface $checkpointStore = null;
+
+    private ?string $jobId = null;
+
+    private ?SignalHandler $signalHandler = null;
+
+    private bool $handleSignals = false;
+
+    private bool $exitOnSignal = true;
+
     private int $batchSize = 500;
 
     private int $totalRead = 0;
@@ -34,6 +48,10 @@ final class Pipeline
     private int $skipped = 0;
 
     private int $failed = 0;
+
+    private int $latestByteOffset = 0;
+
+    private int $latestRecordIndex = 0;
 
     private function __construct(ExtractorInterface $extractor)
     {
@@ -70,6 +88,32 @@ final class Pipeline
         return $this;
     }
 
+    public function resumeWith(string $jobId, CheckpointStoreInterface $checkpointStore): self
+    {
+        if (trim($jobId) === '') {
+            throw new InvalidArgumentException('Checkpoint job ID cannot be empty.');
+        }
+
+        $this->jobId = $jobId;
+        $this->checkpointStore = $checkpointStore;
+
+        return $this;
+    }
+
+    public function handleSignals(
+        bool $enabled = true,
+        bool $exitOnSignal = true,
+        ?SignalHandler $signalHandler = null
+    ): self {
+        $this->handleSignals = $enabled;
+        $this->exitOnSignal = $exitOnSignal;
+        if ($signalHandler !== null) {
+            $this->signalHandler = $signalHandler;
+        }
+
+        return $this;
+    }
+
     public function to(LoaderInterface $loader): self
     {
         $this->loader = $loader;
@@ -84,12 +128,37 @@ final class Pipeline
         }
 
         $this->resetCounters();
+        $this->restoreCheckpointIfAvailable();
+
+        $signals = $this->prepareSignalHandler();
         $startTime = microtime(true);
+        $interrupted = false;
 
-        $batches = new BatchIterator($this->streamRecords(), $this->batchSize);
+        try {
+            $batches = new BatchIterator($this->streamRecords($signals), $this->batchSize);
 
-        foreach ($batches as $batch) {
-            $this->loader->load($batch);
+            foreach ($batches as $batch) {
+                $this->loader->load($batch);
+                $this->persistCheckpoint();
+
+                if ($signals !== null && $signals->shouldStop()) {
+                    $interrupted = true;
+                    break;
+                }
+            }
+
+            if (!$interrupted && $signals !== null && $signals->shouldStop()) {
+                $this->persistCheckpoint();
+                $interrupted = true;
+            }
+        } finally {
+            if ($this->loader instanceof ClosableLoaderInterface) {
+                $this->loader->close();
+            }
+        }
+
+        if ($interrupted && $this->exitOnSignal) {
+            exit(0);
         }
 
         $elapsed = microtime(true) - $startTime;
@@ -110,13 +179,14 @@ final class Pipeline
      *
      * @return Generator<int, array<string, mixed>, mixed, void>
      */
-    private function streamRecords(): Generator
+    private function streamRecords(?SignalHandler $signals): Generator
     {
         $lineNumber = 0;
 
         foreach ($this->extractor->extract() as $key => $record) {
             $lineNumber = is_int($key) ? $key : $lineNumber + 1;
             $this->totalRead++;
+            $this->captureExtractorCursor($lineNumber);
 
             try {
                 $current = $record;
@@ -137,7 +207,69 @@ final class Pipeline
                 $this->failed++;
                 $this->handleRecordError($e, $record, $lineNumber);
             }
+
+            if ($signals !== null && $signals->shouldStop()) {
+                return;
+            }
         }
+    }
+
+    private function prepareSignalHandler(): ?SignalHandler
+    {
+        if (!$this->handleSignals) {
+            return null;
+        }
+
+        if ($this->signalHandler === null) {
+            $this->signalHandler = new SignalHandler();
+        }
+
+        $this->signalHandler->register();
+
+        return $this->signalHandler;
+    }
+
+    private function restoreCheckpointIfAvailable(): void
+    {
+        if ($this->checkpointStore === null || $this->jobId === null) {
+            return;
+        }
+
+        $checkpoint = $this->checkpointStore->load($this->jobId);
+        if ($checkpoint === null) {
+            return;
+        }
+
+        $this->latestByteOffset = $checkpoint->getByteOffset();
+        $this->latestRecordIndex = $checkpoint->getRecordIndex();
+
+        if ($this->extractor instanceof ResumableExtractorInterface) {
+            $this->extractor->resumeFrom($checkpoint);
+        }
+    }
+
+    private function captureExtractorCursor(int $fallbackIndex): void
+    {
+        if ($this->extractor instanceof ResumableExtractorInterface) {
+            $this->latestByteOffset = $this->extractor->getByteOffset();
+            $this->latestRecordIndex = $this->extractor->getRecordIndex();
+
+            return;
+        }
+
+        $this->latestRecordIndex = $fallbackIndex;
+    }
+
+    private function persistCheckpoint(): void
+    {
+        if ($this->checkpointStore === null || $this->jobId === null) {
+            return;
+        }
+
+        $this->checkpointStore->save(
+            $this->jobId,
+            new Checkpoint($this->jobId, $this->latestByteOffset, $this->latestRecordIndex)
+        );
     }
 
     /**
@@ -164,5 +296,7 @@ final class Pipeline
         $this->processed = 0;
         $this->skipped = 0;
         $this->failed = 0;
+        $this->latestByteOffset = 0;
+        $this->latestRecordIndex = 0;
     }
 }

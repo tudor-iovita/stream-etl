@@ -4,7 +4,7 @@ Lightweight, constant-memory ETL pipeline library for PHP (`^7.4 || ^8.0`). Buil
 
 ## Requirements
 
-- PHP 7.4 or 8.0+
+- PHP 7.4 or 8.0
 - `ext-json`, `ext-pdo`, `ext-xmlreader`
 - `psr/log`
 

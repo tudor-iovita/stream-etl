@@ -15,6 +15,9 @@ use Vendor\StreamEtl\Contract\ExtractorInterface;
 use Vendor\StreamEtl\Contract\LoaderInterface;
 use Vendor\StreamEtl\Contract\ResumableExtractorInterface;
 use Vendor\StreamEtl\Contract\TransformerInterface;
+use Vendor\StreamEtl\DeadLetter\CsvDeadLetterWriter;
+use Vendor\StreamEtl\DeadLetter\SlidingWindowCircuitBreaker;
+use Vendor\StreamEtl\Exception\CircuitBreakerOpenException;
 use Vendor\StreamEtl\Exception\EtlException;
 use Vendor\StreamEtl\Exception\MalformedRecordException;
 
@@ -28,6 +31,8 @@ final class Pipeline
     private ?LoaderInterface $loader = null;
 
     private ?ErrorHandlerInterface $errorHandler = null;
+
+    private ?SlidingWindowCircuitBreaker $circuitBreaker = null;
 
     private ?CheckpointStoreInterface $checkpointStore = null;
 
@@ -81,9 +86,10 @@ final class Pipeline
         return $this;
     }
 
-    public function onError(ErrorHandlerInterface $errorHandler): self
+    public function onError(ErrorHandlerInterface $errorHandler, ?SlidingWindowCircuitBreaker $circuitBreaker = null): self
     {
         $this->errorHandler = $errorHandler;
+        $this->circuitBreaker = $circuitBreaker;
 
         return $this;
     }
@@ -155,6 +161,9 @@ final class Pipeline
             if ($this->loader instanceof ClosableLoaderInterface) {
                 $this->loader->close();
             }
+            if ($this->errorHandler instanceof CsvDeadLetterWriter) {
+                $this->errorHandler->close();
+            }
         }
 
         if ($interrupted && $this->exitOnSignal) {
@@ -175,8 +184,6 @@ final class Pipeline
     }
 
     /**
-     * Lazily pull records from the extractor and pass each through the transformer chain.
-     *
      * @return Generator<int, array<string, mixed>, mixed, void>
      */
     private function streamRecords(?SignalHandler $signals): Generator
@@ -199,10 +206,16 @@ final class Pipeline
                     }
                 }
 
+                if ($this->circuitBreaker !== null) {
+                    $this->circuitBreaker->recordSuccess();
+                }
+
                 if ($current !== null) {
                     $this->processed++;
                     yield $lineNumber => $current;
                 }
+            } catch (CircuitBreakerOpenException $e) {
+                throw $e;
             } catch (Throwable $e) {
                 $this->failed++;
                 $this->handleRecordError($e, $record, $lineNumber);
@@ -278,11 +291,20 @@ final class Pipeline
     private function handleRecordError(Throwable $e, $rawRecord, int $lineNumber): void
     {
         if ($this->errorHandler !== null) {
-            $wrapped = $e instanceof MalformedRecordException
-                ? $e
-                : new MalformedRecordException($e->getMessage(), $rawRecord, $lineNumber, (int) $e->getCode(), $e);
+            $wrapped = new MalformedRecordException(
+                $e->getMessage(),
+                $rawRecord,
+                $lineNumber,
+                (int) $e->getCode(),
+                $e,
+                $this->latestByteOffset
+            );
 
             $this->errorHandler->handle($wrapped, $rawRecord, $lineNumber);
+
+            if ($this->circuitBreaker !== null) {
+                $this->circuitBreaker->recordFailure();
+            }
 
             return;
         }

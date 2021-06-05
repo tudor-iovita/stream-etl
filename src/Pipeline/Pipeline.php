@@ -14,6 +14,7 @@ use Vendor\StreamEtl\Contract\ErrorHandlerInterface;
 use Vendor\StreamEtl\Contract\ExtractorInterface;
 use Vendor\StreamEtl\Contract\LoaderInterface;
 use Vendor\StreamEtl\Contract\ResumableExtractorInterface;
+use Vendor\StreamEtl\Contract\StreamTransformerInterface;
 use Vendor\StreamEtl\Contract\TransformerInterface;
 use Vendor\StreamEtl\DeadLetter\CsvDeadLetterWriter;
 use Vendor\StreamEtl\DeadLetter\SlidingWindowCircuitBreaker;
@@ -25,8 +26,8 @@ final class Pipeline
 {
     private ExtractorInterface $extractor;
 
-    /** @var TransformerInterface[] */
-    private array $transformers = [];
+    /** @var array<int, TransformerInterface|StreamTransformerInterface> */
+    private array $stages = [];
 
     private ?LoaderInterface $loader = null;
 
@@ -68,9 +69,18 @@ final class Pipeline
         return new self($extractor);
     }
 
-    public function through(TransformerInterface $transformer): self
+    /**
+     * @param TransformerInterface|StreamTransformerInterface $transformer
+     */
+    public function through(object $transformer): self
     {
-        $this->transformers[] = $transformer;
+        if (!$transformer instanceof TransformerInterface && !$transformer instanceof StreamTransformerInterface) {
+            throw new InvalidArgumentException(
+                'Pipeline stage must implement TransformerInterface or StreamTransformerInterface.'
+            );
+        }
+
+        $this->stages[] = $transformer;
 
         return $this;
     }
@@ -141,7 +151,8 @@ final class Pipeline
         $interrupted = false;
 
         try {
-            $batches = new BatchIterator($this->streamRecords($signals), $this->batchSize);
+            $stream = $this->buildStream($signals);
+            $batches = new BatchIterator($stream, $this->batchSize);
 
             foreach ($batches as $batch) {
                 $this->loader->load($batch);
@@ -186,7 +197,28 @@ final class Pipeline
     /**
      * @return Generator<int, array<string, mixed>, mixed, void>
      */
-    private function streamRecords(?SignalHandler $signals): Generator
+    private function buildStream(?SignalHandler $signals): Generator
+    {
+        $stream = $this->extractRecords($signals);
+
+        foreach ($this->stages as $stage) {
+            if ($stage instanceof StreamTransformerInterface) {
+                $stream = $stage->transformStream($stream);
+            } else {
+                $stream = $this->applyRecordTransformer($stream, $stage);
+            }
+        }
+
+        foreach ($stream as $lineNumber => $record) {
+            $this->processed++;
+            yield $lineNumber => $record;
+        }
+    }
+
+    /**
+     * @return Generator<int, array<string, mixed>, mixed, void>
+     */
+    private function extractRecords(?SignalHandler $signals): Generator
     {
         $lineNumber = 0;
 
@@ -195,34 +227,39 @@ final class Pipeline
             $this->totalRead++;
             $this->captureExtractorCursor($lineNumber);
 
-            try {
-                $current = $record;
+            yield $lineNumber => $record;
 
-                foreach ($this->transformers as $transformer) {
-                    $current = $transformer->transform($current);
-                    if ($current === null) {
-                        $this->skipped++;
-                        break;
-                    }
-                }
+            if ($signals !== null && $signals->shouldStop()) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * @param Generator<int, array<string, mixed>, mixed, void> $upstream
+     * @return Generator<int, array<string, mixed>, mixed, void>
+     */
+    private function applyRecordTransformer(Generator $upstream, TransformerInterface $transformer): Generator
+    {
+        foreach ($upstream as $lineNumber => $record) {
+            try {
+                $transformed = $transformer->transform($record);
 
                 if ($this->circuitBreaker !== null) {
                     $this->circuitBreaker->recordSuccess();
                 }
 
-                if ($current !== null) {
-                    $this->processed++;
-                    yield $lineNumber => $current;
+                if ($transformed === null) {
+                    $this->skipped++;
+                    continue;
                 }
+
+                yield $lineNumber => $transformed;
             } catch (CircuitBreakerOpenException $e) {
                 throw $e;
             } catch (Throwable $e) {
                 $this->failed++;
                 $this->handleRecordError($e, $record, $lineNumber);
-            }
-
-            if ($signals !== null && $signals->shouldStop()) {
-                return;
             }
         }
     }
@@ -302,23 +339,20 @@ final class Pipeline
 
             $this->errorHandler->handle($wrapped, $rawRecord, $lineNumber);
 
-            if ($this->circuitBreaker !== null) {
-                $this->circuitBreaker->recordFailure();
-            }
-
-            return;
-        }
-
-        throw $e;
-    }
-
-    private function resetCounters(): void
-    {
-        $this->totalRead = 0;
-        $this->processed = 0;
-        $this->skipped = 0;
-        $this->failed = 0;
-        $this->latestByteOffset = 0;
-        $this->latestRecordIndex = 0;
-    }
+if ($this->circuitBreaker !== null) {
+$this->circuitBreaker->recordFailure();
+}
+return;
+}
+throw $e;
+}
+private function resetCounters(): void
+{
+$this->totalRead = 0;
+$this->processed = 0;
+$this->skipped = 0;
+$this->failed = 0;
+$this->latestByteOffset = 0;
+$this->latestRecordIndex = 0;
+}
 }

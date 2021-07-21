@@ -80,3 +80,9 @@ composer cs-check
 ## License
 
 MIT
+
+## Resilience & Rate Limiting
+
+- **Dead-Letter Queue:** `CsvDeadLetterWriter` and `PdoDeadLetterWriter` with `SlidingWindowCircuitBreaker`.
+- **Deduplication & Joins:** `DeduplicateTransformer` (Bloom filter + LRU) and `LookupEnricherTransformer` (chunked `WHERE IN`).
+- **Backpressure:** `RateLimitTransformer` backed by `TokenBucketLimiter` (`hrtime()`).

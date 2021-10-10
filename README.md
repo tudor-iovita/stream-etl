@@ -1,6 +1,6 @@
 # stream-etl
 
-PHP library for reading big csv, xml and json files without memory limit error. It uses php generators (`yield`) so it doesnt load whole file in ram.
+PHP library for reading big csv, xml and json files without memory limit error. 
 
 Its on packagist: https://packagist.org
 

@@ -1,5 +1,5 @@
 {
-    "name": "vendor/stream-etl",
+    "name": "t-iovita/stream-etl",
     "description": "Zero-bloat, memory-constant ETL pipeline library for PHP.",
     "type": "library",
     "license": "MIT",

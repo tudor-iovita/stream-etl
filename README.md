@@ -1,4 +1,4 @@
-# stream-etl
+> **Warning:** This repository is archived and no longer maintained. It targets end-of-life PHP versions (7.4 / 8.0) and has known security and compatibility issues—do not use it in production.
 
 PHP library for reading big csv, xml and json files without memory limit error. 
 
